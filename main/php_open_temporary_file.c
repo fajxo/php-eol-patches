@@ -19,6 +19,7 @@
 /* $Id$ */
 
 #include "php.h"
+#include "php_open_temporary_file.h"
 
 #include <errno.h>
 #include <sys/types.h>
@@ -57,6 +58,8 @@
 #define P_tmpdir ""
 #endif
 
+static void php_track_temporary_file(const char *path);
+
 /* {{{ php_do_open_temporary_file */
 
 /* Loosely based on a tempnam() implementation by UCLA */
@@ -94,7 +97,7 @@
  * SUCH DAMAGE.
  */
 
-static int php_do_open_temporary_file(const char *path, const char *pfx, char **opened_path_p TSRMLS_DC)
+static int php_do_open_temporary_file(const char *path, const char *pfx, char **opened_path_p, int flags TSRMLS_DC)
 {
 	char *trailing_slash;
 	char *opened_path;
@@ -164,6 +167,10 @@ static int php_do_open_temporary_file(const char *path, const char *pfx, char **
 		fd = VCWD_OPEN(opened_path, open_flags);
 	}
 #endif
+
+	if (fd != -1 && (flags & PHP_TMP_FILE_TRACK)) {
+		php_track_temporary_file(opened_path);
+	}
 
 	if (fd == -1 || !opened_path_p) {
 		efree(opened_path);
@@ -276,6 +283,9 @@ PHPAPI int php_open_temporary_fd_ex(const char *dir, const char *pfx, char **ope
 {
 	int fd;
 	const char *temp_dir;
+	int flags = open_basedir_check & PHP_TMP_FILE_TRACK;
+
+	open_basedir_check &= ~PHP_TMP_FILE_TRACK;
 
 	if (!pfx) {
 		pfx = "tmp.";
@@ -289,14 +299,14 @@ def_tmp:
 		temp_dir = php_get_temporary_directory(TSRMLS_C);
 
 		if (temp_dir && *temp_dir != '\0' && (!open_basedir_check || !php_check_open_basedir(temp_dir TSRMLS_CC))) {
-			return php_do_open_temporary_file(temp_dir, pfx, opened_path_p TSRMLS_CC);
+			return php_do_open_temporary_file(temp_dir, pfx, opened_path_p, flags TSRMLS_CC);
 		} else {
 			return -1;
 		}
 	}
 
 	/* Try the directory given as parameter. */
-	fd = php_do_open_temporary_file(dir, pfx, opened_path_p TSRMLS_CC);
+	fd = php_do_open_temporary_file(dir, pfx, opened_path_p, flags TSRMLS_CC);
 	if (fd == -1) {
 		/* Use default temporary directory. */
 		goto def_tmp;
@@ -326,6 +336,111 @@ PHPAPI FILE *php_open_temporary_file(const char *dir, const char *pfx, char **op
 	return fp;
 }
 /* }}} */
+
+/* Temporary files that a hard exit would otherwise leave behind */
+typedef struct _php_tracked_temporary_file {
+	struct _php_tracked_temporary_file *next;
+#ifdef ZTS
+	THREAD_T owner;
+#endif
+	char path[1];
+} php_tracked_temporary_file;
+
+/* A timeout raises its fatal error from the signal handler, and running out of memory there runs the hook in the middle of a change, so each change is a single pointer store */
+static php_tracked_temporary_file *tracked_temporary_files;
+
+#ifdef ZTS
+/* _exit() ends every thread, so all threads share the list. Nothing under the mutex allocates through ZendMM */
+static MUTEX_T tracked_temporary_files_mutex;
+# define TRACKED_TEMPORARY_FILES_LOCK() tsrm_mutex_lock(tracked_temporary_files_mutex)
+# define TRACKED_TEMPORARY_FILES_UNLOCK() tsrm_mutex_unlock(tracked_temporary_files_mutex)
+#else
+# define TRACKED_TEMPORARY_FILES_LOCK()
+# define TRACKED_TEMPORARY_FILES_UNLOCK()
+#endif
+
+/* The hook can run between any two stores, so the compiler must not link a file before filling it, nor free it before unlinking it */
+#if defined(__GNUC__)
+# define TRACKED_TEMPORARY_FILES_BARRIER() __asm__ __volatile__("" ::: "memory")
+#else
+# define TRACKED_TEMPORARY_FILES_BARRIER()
+#endif
+
+/* Must not call emalloc(), which can run out of memory and exit before the file is tracked */
+static void php_track_temporary_file(const char *path)
+{
+	size_t len = strlen(path);
+	php_tracked_temporary_file *file = pemalloc(XtOffsetOf(php_tracked_temporary_file, path) + len + 1, 1);
+
+	memcpy(file->path, path, len + 1);
+#ifdef ZTS
+	file->owner = tsrm_thread_id();
+#endif
+	TRACKED_TEMPORARY_FILES_LOCK();
+	file->next = tracked_temporary_files;
+	TRACKED_TEMPORARY_FILES_BARRIER();
+	tracked_temporary_files = file;
+	TRACKED_TEMPORARY_FILES_UNLOCK();
+}
+
+PHPAPI void php_untrack_temporary_file(const char *path)
+{
+	php_tracked_temporary_file **link, *file;
+
+	TRACKED_TEMPORARY_FILES_LOCK();
+	for (link = &tracked_temporary_files; (file = *link); link = &file->next) {
+#ifdef ZTS
+		/* Once removed or moved, the path can be reused by another thread */
+		if (file->owner != tsrm_thread_id()) {
+			continue;
+		}
+#endif
+		if (strcmp(file->path, path) == 0) {
+			*link = file->next;
+			break;
+		}
+	}
+	TRACKED_TEMPORARY_FILES_UNLOCK();
+	if (file) {
+		TRACKED_TEMPORARY_FILES_BARRIER();
+		pefree(file, 1);
+	}
+}
+
+/* Runs right after running out of memory, maybe from a signal handler, so it must not call emalloc() */
+static void php_unlink_tracked_temporary_files(void)
+{
+	php_tracked_temporary_file *file;
+
+	/* Not released before _exit(), so another thread leaves at most the one file it creates meanwhile */
+	TRACKED_TEMPORARY_FILES_LOCK();
+	for (file = tracked_temporary_files; file; file = file->next) {
+		unlink(file->path);
+	}
+}
+
+void php_startup_tracked_temporary_files(void)
+{
+#ifdef ZTS
+	tracked_temporary_files_mutex = tsrm_mutex_alloc();
+#endif
+	zend_on_hard_exit = php_unlink_tracked_temporary_files;
+}
+
+void php_shutdown_tracked_temporary_files(void)
+{
+	zend_on_hard_exit = NULL;
+	/* Under ZTS also the files that ended threads left tracked */
+	while (tracked_temporary_files) {
+		php_tracked_temporary_file *file = tracked_temporary_files;
+
+		tracked_temporary_files = file->next;
+		pefree(file, 1);
+	}
+#ifdef ZTS
+	tsrm_mutex_free(tracked_temporary_files_mutex);
+#endif
+}
 
 /*
  * Local variables:
