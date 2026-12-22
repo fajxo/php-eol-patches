@@ -437,6 +437,7 @@ php_libxml_output_buffer_create_filename(const char *URI,
 		return(NULL);
 
 	if (strstr(URI, "%00")) {
+		TSRMLS_FETCH();
 		php_error_docref(NULL TSRMLS_CC, E_WARNING, "URI must not contain percent-encoded NUL bytes");
 		return NULL;
 	}
