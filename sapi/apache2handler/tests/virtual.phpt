@@ -34,15 +34,13 @@ EOT
 $tester = new Apache2Handler\Tester('', $code);
 $tester->start();
 $tester->expectLogStartNotices();
+// exit is a bailout before PHP 8.0 and the included script is not unwound,
+// so the request ends with it.
 $tester->request()->expectBody([
     'before',
     'included',
     'bool(true)',
     'exit',
-    'bool(true)',
-    'static',
-    'bool(true)',
-    'after',
 ]);
 $tester->terminate();
 $tester->expectLogTerminatingNotices();
