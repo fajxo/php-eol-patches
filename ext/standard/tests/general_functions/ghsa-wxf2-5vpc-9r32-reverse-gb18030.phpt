@@ -1,0 +1,49 @@
+--TEST--
+GHSA-8w5p-3fr7-83xp (digit after UTF-8 cannot start a GB18030 character that takes shell syntax)
+--SKIPIF--
+<?php
+if (substr(PHP_OS, 0, 3) == 'WIN') die('skip not for Windows');
+if (!setlocale(LC_CTYPE, 'C.UTF-8', 'C.utf8')) die('skip C.UTF-8 locale not available');
+if (!setlocale(LC_CTYPE, 'zh_CN.GB18030', 'zh_CN.gb18030')) die('skip zh_CN.GB18030 locale not available');
+if (!is_executable('/bin/bash')) die('skip /bin/bash not available');
+?>
+--FILE--
+<?php
+$locale = setlocale(LC_CTYPE, 'zh_CN.GB18030', 'zh_CN.gb18030');
+setlocale(LC_CTYPE, 'C.UTF-8', 'C.utf8');
+
+/* bash decodes the command in the locale set by LC_ALL */
+function run($cmd, $locale)
+{
+    $proc = proc_open('exec /bin/bash -c "$GHSA_CMD"', [1 => ['pipe', 'w']], $pipes, null, ['LC_ALL' => $locale, 'GHSA_CMD' => $cmd]);
+    $out = stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    proc_close($proc);
+    return $out;
+}
+
+/* The backslash would be the third byte of a four byte character */
+$escaped = escapeshellcmd("a\xE4\xB8\x810&printf INJECTED");
+echo $escaped, "\n", run("printf '[%s]' " . $escaped, $locale), "\n";
+
+/* The closing quote would be the third byte of a four byte character */
+$escaped = escapeshellarg("a\xE6\x9C\xAC1") . ' ' . escapeshellarg(';printf INJECTED;');
+echo $escaped, "\n", run("printf '[%s]' " . $escaped, $locale), "\n";
+
+/* The space would be the third byte of a four byte character */
+$escaped = escapeshellcmd("\xE5\x8A\x9F9 *");
+echo $escaped, "\n", run("printf '[%s]' " . $escaped, $locale), "\n";
+
+/* The opening quote would be the third byte of a four byte character */
+$escaped = escapeshellcmd("\xE6\x9C\xAC0'x' y");
+echo $escaped, "\n", run("printf '[%s]' " . $escaped, $locale), "\n";
+?>
+--EXPECT--
+a丁''0\&printf INJECTED
+[a丁0&printf][INJECTED]
+'a本''1' ';printf INJECTED;'
+[a本1][;printf INJECTED;]
+功''9 \*
+[功9][*]
+本''0'x' y
+[本0x][y]
