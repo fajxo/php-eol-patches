@@ -399,6 +399,11 @@ php_mysqlnd_greet_read(void * _packet, MYSQLND_CONN_DATA * conn TSRMLS_DC)
 
 	if ((size_t) (p - buf) < packet->header.size) {
 		/* auth_plugin_data is split into two parts */
+		if ((size_t) (p - begin) + (SCRAMBLE_LENGTH - SCRAMBLE_LENGTH_323) > packet->header.size) {
+			/* the second part is not complete: bail out, reporting how much is missing */
+			p+= SCRAMBLE_LENGTH - SCRAMBLE_LENGTH_323;
+			BAIL_IF_NO_MORE_DATA;
+		}
 		memcpy(packet->auth_plugin_data + SCRAMBLE_LENGTH_323, p, SCRAMBLE_LENGTH - SCRAMBLE_LENGTH_323);
 		p+= SCRAMBLE_LENGTH - SCRAMBLE_LENGTH_323;
 		p++; /* 0x0 at the end of the scramble and thus last byte in the packet in 5.1 and previous */
@@ -1293,6 +1298,13 @@ php_mysqlnd_rset_field_read(void * _packet, MYSQLND_CONN_DATA * conn TSRMLS_DC)
 				total_len += len + 1;
 				break;
 		}
+		BAIL_IF_NO_MORE_DATA;
+	}
+
+	/* The length byte and 12 bytes of fixed-length fields */
+	if ((size_t) (p - begin) + 1 + 12 > packet->header.size) {
+		/* bail out before reading them, reporting how much is missing */
+		p += 1 + 12;
 		BAIL_IF_NO_MORE_DATA;
 	}
 
