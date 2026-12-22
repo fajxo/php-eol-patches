@@ -1,0 +1,96 @@
+From ea6fa9642340dc0f447ec73ea2741f097ba57d72 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Michal=20Brng=C3=A1l?= <michal@brngal.sk>
+Date: Tue, 22 Dec 2026 10:22:49 +0100
+Subject: [PATCH] Fix thread-safe (ZTS) builds of the 2026-11-25b 5.6 ports
+
+Four 5.6-only ports of the 2026-11-25b batch did not compile with ZTS,
+for example the apache2 SAPI on a threaded MPM, which builds ZTS.
+Non-ZTS builds were not affected, because TSRMLS_CC is empty there.
+
+- ext/libxml (bug #79971, CVE-2021-21707): the percent-encoded NUL check
+  in php_libxml_output_buffer_create_filename() calls
+  php_error_docref(NULL TSRMLS_CC, ...), but the function has no
+  TSRMLS_FETCH() in 5.6 ('tsrm_ls' undeclared). Fetch it inside the
+  error branch only, so the normal path does not pay for the lookup.
+- ext/phar/tar.c (GHSA-j3wh-g957-2m85): the two new
+  phar_destroy_phar_data() calls lacked TSRMLS_CC.
+- ext/standard/exec.c (bug #79330): the two php_error_docref() calls in
+  shell_exec() lacked TSRMLS_CC.
+- ext/standard/image.c (bug #79877): the php_error_docref() call for a
+  path with a NUL byte lacked TSRMLS_CC.
+
+Found by the #369 apache2 compile check (USE="cgi apache2").
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ext/libxml/libxml.c  | 1 +
+ ext/phar/tar.c       | 4 ++--
+ ext/standard/exec.c  | 4 ++--
+ ext/standard/image.c | 2 +-
+ 4 files changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/ext/libxml/libxml.c b/ext/libxml/libxml.c
+index 9523e6ed..568055b5 100644
+--- a/ext/libxml/libxml.c
++++ b/ext/libxml/libxml.c
+@@ -437,6 +437,7 @@ php_libxml_output_buffer_create_filename(const char *URI,
+ 		return(NULL);
+ 
+ 	if (strstr(URI, "%00")) {
++		TSRMLS_FETCH();
+ 		php_error_docref(NULL TSRMLS_CC, E_WARNING, "URI must not contain percent-encoded NUL bytes");
+ 		return NULL;
+ 	}
+diff --git a/ext/phar/tar.c b/ext/phar/tar.c
+index 77fe2631..5f31d8bf 100644
+--- a/ext/phar/tar.c
++++ b/ext/phar/tar.c
+@@ -317,7 +317,7 @@ int phar_parse_tarfile(php_stream* fp, char *fname, int fname_len, char *alias,
+ 				pefree(entry.filename, myphar->is_persistent);
+ 			}
+ 			php_stream_close(fp);
+-			phar_destroy_phar_data(myphar);
++			phar_destroy_phar_data(myphar TSRMLS_CC);
+ 			return FAILURE;
+ 		}
+ 		entry.uncompressed_filesize = entry.compressed_filesize = size;
+@@ -332,7 +332,7 @@ int phar_parse_tarfile(php_stream* fp, char *fname, int fname_len, char *alias,
+ 				pefree(entry.filename, myphar->is_persistent);
+ 			}
+ 			php_stream_close(fp);
+-			phar_destroy_phar_data(myphar);
++			phar_destroy_phar_data(myphar TSRMLS_CC);
+ 			return FAILURE;
+ 		}
+ 
+diff --git a/ext/standard/exec.c b/ext/standard/exec.c
+index a586b786..40eca2b2 100644
+--- a/ext/standard/exec.c
++++ b/ext/standard/exec.c
+@@ -538,11 +538,11 @@ PHP_FUNCTION(shell_exec)
+ 	}
+ 
+ 	if (!command_len) {
+-		php_error_docref(NULL, E_WARNING, "Cannot execute a blank command");
++		php_error_docref(NULL TSRMLS_CC, E_WARNING, "Cannot execute a blank command");
+ 		RETURN_FALSE;
+ 	}
+ 	if (strlen(command) != command_len) {
+-		php_error_docref(NULL, E_WARNING, "NULL byte detected. Possible attack");
++		php_error_docref(NULL TSRMLS_CC, E_WARNING, "NULL byte detected. Possible attack");
+ 		RETURN_FALSE;
+ 	}
+ 
+diff --git a/ext/standard/image.c b/ext/standard/image.c
+index be89269c..03d45e88 100644
+--- a/ext/standard/image.c
++++ b/ext/standard/image.c
+@@ -1399,7 +1399,7 @@ static void php_getimagesize_from_any(INTERNAL_FUNCTION_PARAMETERS, int mode) {
+ 	}
+ 
+ 	if (mode == FROM_PATH && CHECK_NULL_PATH(input, input_len)) {
+-		php_error_docref(NULL, E_WARNING, "Invalid path");
++		php_error_docref(NULL TSRMLS_CC, E_WARNING, "Invalid path");
+ 		return;
+ 	}
+ 

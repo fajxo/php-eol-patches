@@ -191,6 +191,47 @@ be a valid path" instead of "to be string", as upstream does since the fix.
 ⁹ Our own fix (upstream has the same code). Our 5.6 port of the 2026-11-25
 fixes already frees both.
 
+### 2026-12-17 PHP security release
+
+All advisories of the 2026-12-17 release (PHP 8.2.37, 8.3.38, 8.4.29,
+8.5.14) that touch code these versions have.
+
+| Fix | 5.6.40 | 7.2.34 | 7.4.33 |
+| --- | :-: | :-: | :-: |
+| GHSA-2pc2-jj6q-5rph (CVE-2026-151070): mysqlnd string escaping bypass with gb18030 | ✔ | ✔ | ✔ |
+| GHSA-8w5p-3fr7-83xp (CVE-2026-128988): shell escaping bypass with legacy multibyte charsets ¹ | ✔ | ✔ | ✔ |
+| GHSA-m3cg-vcm6-v2vc (CVE-2026-150185): stale multibyte state in shell escaping (ZTS) | ✔ | ✔ | ✔ |
+| GHSA-588p-2r25-9crr (CVE-2026-151083): mysqlnd over-reads in greeting and column definition packets | ✔ | ✔ | ✔ |
+| GHSA-m3cq-rxj5-32q9 (CVE-2026-151055): SOAP WSDL attribute that refers to itself | ✔ | ✔ | ✔ |
+| GHSA-2j6r-mvv5-p6pf (CVE-2026-151056): SOAP WSDL group references without a depth limit ² | ✔ | ✔ | ✔ |
+| GHSA-8mvj-9vcm-2r68 (CVE-2026-150728): files session handler leaks path existence in strict mode | ✔ | ✔ | ✔ |
+| GHSA-q8fm-p8fx-h6r6 (CVE-2026-150387): XSS in the FPM sample `status.html` page | ✔ | ✔ | ✔ |
+| GHSA-jh9v-8282-q3w8 (CVE-2026-151112): pdo_firebird BLOB fetch returns uninitialized memory | ✔ | ✔ | ✔ |
+| GHSA-626f-5vcj-8h2p (CVE-2024-8928): temporary files left behind by aborted requests ³ | ✔ | ✔ | ✔ |
+| GHSA-846w-7xwm-8x7c (CVE-2026-150690): OPcache shared cache type confusion | ✔ | ✔ | ✔ |
+| GHSA-6mvj-rw88-vq2q (CVE-2026-151113): Apache module use-after-free during internal redirects ⁴ | ✔ | ✔ | ✔ |
+| GHSA-q3c8-9r63-7m6r (CVE-2026-150630): Apache module memory corruption after an aborted include ⁴ | ✔ | ✔ | ✔ |
+| GHSA-2cjx-4p9f-p5vq (CVE-2026-150739): unbounded loop in `DateTimeZone::getTransitions()` | – ⁵ | – ⁵ | – ⁵ |
+| GHSA-72xx-jh52-448m (CVE-2026-150691): JIT memory corruption | – ⁶ | – ⁶ | – ⁶ |
+| Thread-safe (ZTS) build fixes for four of our 2026-11-25b ports (libxml, phar tar, `shell_exec()`, `getimagesize()`) | ✔ | – ⁷ | – ⁷ |
+
+¹ The Windows parts of the upstream fix are left out.
+² Includes the upstream SOAP schema cycle check the fix depends on.
+³ Our PHP2Shell fix turns an out-of-memory error into an immediate exit, like
+upstream's "hard memory limit". The cleanup also runs on that path, and an
+added test covers it.
+⁴ Behaviour change in the Apache module (`mod_php`): `exit` inside a
+`virtual()` or SSI sub-request now ends the whole request, as on PHP 8.
+⁵ Not affected: these versions only walk the transitions stored in the zone
+file, so there is no loop over years to bound.
+⁶ JIT exists only in PHP 8.0 and later.
+⁷ Only the 5.6 ports had these bugs; a non-thread-safe build was never
+affected.
+
+The release also hardened the GHSA-52jp test of the 2026-11-25 fixes. That
+test-only change is the last commit of the series. The release's `zend_mm`
+regression fix is not needed: it repairs an 8.x change these trees never had.
+
 Each commit message explains the fix, how it differs from the upstream one, and
 how it was tested.
 
@@ -317,6 +358,8 @@ strings /usr/lib64/php7.4/bin/php-fpm | grep -c 'Boundary too large'   # 1 = pat
 strings /usr/lib64/php7.4/bin/php-fpm | grep -c 'HTTP Location header size is over the limit'   # 1 = patched
 # 2026-11-25b fixes (GHSA-j3wh phar tar; 5.6, 7.2, 7.4; needs phar built in)
 strings /usr/lib64/php7.4/bin/php-fpm | grep -c 'unsupported GNU long link entry'   # 1 = patched
+# 2026-12-17 fixes (GHSA-2j6r SOAP schema depth; 5.6, 7.2, 7.4; needs soap built in)
+strings /usr/lib64/php7.4/bin/php-fpm | grep -c 'Parsing Schema: nesting level too deep'   # 1 = patched
 ```
 
 Adjust the path for your system.
@@ -359,6 +402,21 @@ and the PHP test suite (`.phpt`) was run on both builds:
   affected). The rest skip: the mysqli tests that need a MySQL server, the
   `bug79589` test that needs the internet, and the resource-heavy GHSA-96wq
   test.
+- The 2026-12-17 fixes (gcc 16): each version built without and with the
+  fixes; the suites they touch plus every added test, with a local MySQL
+  server for the mysqli and pdo_mysql tests, and the OPcache tests a second
+  time with OPcache loaded. Added tests that FAIL on the unpatched build and
+  PASS on the patched one: 26 on 7.4, 24 on 7.2, 22 on 5.6, plus the GH-24319
+  OPcache test in the OPcache run. Another 5, 7 and 6 pass on both builds:
+  they guard cases that were already handled, or bugs that only show on a
+  thread-safe build (GHSA-m3cg). The rest skip: the pdo_firebird tests need a
+  Firebird server, the Apache module tests need the httpd test setup, one
+  shell escaping test is for BSD libc only, and on 5.6 the two gb18030
+  tests could not log in (5.6 mysqlnd and the MySQL 8.4 test server have no
+  common authentication method). The pdo_firebird and Apache
+  module code was compiled separately (syntax only, the Apache module both
+  non-thread-safe and thread-safe) against Firebird 3.0 and Apache 2.4
+  headers, without errors.
 - No test that passed before fails after the patches. The tests that still
   fail are the same ones that fail on the unpatched build.
 - The OpenSSL 4 change was built and tested against OpenSSL 4.1.0 and 3.6.5,
